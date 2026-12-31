@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headcount - live arrival forecast</title>
+<style>
+  :root{
+    --ink:#16181A; --paper:#F7F4EE; --accent:#A8402A; --muted:#6B6660; --rule:#DAD4C8;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:Calibri,Carlito,"Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:40px 28px 64px}
+  header{display:flex;align-items:baseline;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:8px}
+  h1{font-family:Georgia,"Times New Roman",serif;font-weight:400;font-size:34px;margin:0;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:13.5px;margin:6px 0 0}
+  .clock{font-family:Georgia,serif;font-size:34px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .clock span{font-size:13px;color:var(--muted);font-family:Calibri,sans-serif;display:block;text-align:right;letter-spacing:0}
+  hr{border:0;border-top:1px solid var(--rule);margin:22px 0}
+  .grid{display:grid;grid-template-columns:1fr 300px;gap:34px;align-items:start}
+  @media (max-width:820px){.grid{grid-template-columns:1fr}}
+  canvas{width:100%;height:auto;display:block}
+  .readout{border-left:2px solid var(--accent);padding-left:18px}
+  .readout .row{margin-bottom:22px}
+  .readout .k{font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+  .readout .v{font-family:Georgia,serif;font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+  .readout .n{font-size:13px;color:var(--muted);margin-top:5px;line-height:1.35}
+  .instr{font-family:Georgia,serif;font-size:20px;line-height:1.25;color:var(--accent)}
+  .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:26px}
+  button{
+    font:inherit;font-size:14px;padding:9px 18px;border:1px solid var(--ink);background:transparent;
+    color:var(--ink);cursor:pointer;border-radius:2px
+  }
+  button:hover{background:var(--ink);color:var(--paper)}
+  button:disabled{opacity:.35;cursor:default;background:transparent;color:var(--ink)}
+  select{font:inherit;font-size:14px;padding:9px 10px;border:1px solid var(--rule);background:#fff;border-radius:2px}
+  .note{font-size:12.5px;color:var(--muted);line-height:1.5;margin-top:18px;max-width:720px}
+  .note b{font-weight:600;color:var(--ink)}
+  footer{margin-top:40px;font-size:12.5px;color:var(--muted);line-height:1.6}
+  a{color:var(--accent)}
+  .bt{margin-top:34px;border-top:1px solid var(--rule);padding-top:24px}
+  #bt-out{font-size:14px;color:var(--ink);line-height:1.5;max-width:640px;display:block}
+  .tag{font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="tag">Headcount &middot; live arrival forecast</div>
+      <h1>What the kitchen should cook next</h1>
+      <p class="sub">A logistic arrival curve fitted to the check-in stream, refitted on every scan. The band comes from the spread of fits that also explain the scans so far.</p>
+    </div>
+    <div class="clock" id="clock">18:00<span>event clock</span></div>
+  </header>
+  <hr>
+  <div class="grid">
+    <div>
+      <canvas id="chart" width="1400" height="820"></canvas>
+      <div class="controls">
+        <button id="play">Run the arrivals</button>
+        <button id="reset" disabled>Reset</button>
+        <select id="speed">
+          <option value="30">1 min = 2 s</option>
+          <option value="12" selected>1 min = 0.4 s</option>
+          <option value="4">1 min = 0.13 s</option>
+        </select>
+        <span class="sub" id="progress" style="margin:0"></span>
+      </div>
+      <p class="note">
+        Sample event: 520 invited, free entry, doors 18:00, service 20:30. Arrivals are generated from a known
+        curve so the forecast can be scored against the truth &mdash; this is a demo, not a venue&rsquo;s data.
+        The model sees only the scans up to the clock.
+      </p>
+
+      <div class="bt">
+        <div class="tag">Scored on 30 synthetic events</div>
+        <p class="note" style="margin-top:8px">
+          Thirty events with a list of 520, true attendance drawn from 300 to 520, arrival midpoints from 20 to 80
+          minutes after doors, and arrival rates from 0.05 to 0.11 per minute. The forecast is made twice per event,
+          once when half the crowd has arrived and once at 70%. The baseline is the number a kitchen plans from today:
+          the list times the venue&rsquo;s historical show rate, 77%.
+        </p>
+        <div class="controls" style="margin-top:14px">
+          <button id="bt">Run the backtest</button>
+          <span class="sub" id="bt-out" style="margin:0">Not run yet.</span>
+        </div>
+      </div>
+    </div>
+    <aside class="readout">
+      <div class="row">
+        <div class="k">Scanned so far</div>
+        <div class="v" id="scans">0</div>
+        <div class="n" id="scans-n">of 520 invited</div>
+      </div>
+      <div class="row">
+        <div class="k">Projected final attendance</div>
+        <div class="v" id="proj">&mdash;</div>
+        <div class="n" id="proj-n">80% band from the fit spread</div>
+      </div>
+      <div class="row">
+        <div class="k">Instruction</div>
+        <div class="instr" id="instr">Waiting for the first scans</div>
+        <div class="n" id="instr-n"></div>
+      </div>
+      <div class="row">
+        <div class="k">Error if you had stopped now</div>
+        <div class="v" id="err" style="font-size:20px">&mdash;</div>
+        <div class="n" id="err-n">projection against the true final count</div>
+      </div>
+    </aside>
+  </div>
+  <footer>
+    Model: cumulative arrivals A(t) = K / (1 + exp(-r(t &minus; t0))), fitted by least squares over a coarse-to-fine grid on
+    K, r and t0. K is bounded below by max(scans so far, 55% of the list) - attendance cannot come from outside the list. Band: the 10th to 90th percentile of K among the best-fitting 8% of parameter sets.
+    Kitchen rule: batches of 100 plates; a batch is released when the lower band passes the plates already started plus headroom.
+    Source for the no-show baseline used in the pitch: PheedLoop Event Data Lab Report #05 (April 2026), 1,070+ events.
+    Built for Goa Buildathon 27 with AI assistance.
+  </footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ---------- demo event ----------
+  var INVITED = 520;
+  var TRUE_K = 430;          // true final attendance
+  var TRUE_R = 0.075;        // per minute
+  var TRUE_T0 = 40;         // midpoint, minutes after doors (18:40)
+  var DOORS = 18*60;         // 18:00 in minutes
+  var LAST = 195;            // stop generating arrivals at 21:15
+  var SERVICE = 150;         // 20:30
+
+  // deterministic PRNG so every run scores the same
+  function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+
+  function buildArrivals(){
+    var rnd = mulberry32(20261231);
+    var perMin = [];
+    var prev = 0;
+    for(var m=0;m<=LAST;m++){
+      var f = 1/(1+Math.exp(-TRUE_R*(m-TRUE_T0)));
+      var cum = TRUE_K*f;
+      var expected = cum - prev;
+      prev = cum;
+      var n = Math.floor(expected);
+      if(rnd() < (expected-n)) n++;
+      perMin.push(n);
+    }
+    // flatten to scan times, evenly inside each minute, jittered
+    var times = [];
+    for(var i=0;i<perMin.length;i++){
+      for(var j=0;j<perMin[i];j++){
+        times.push(i + (j+1)/(perMin[i]+1) + (rnd()-0.5)*0.25);
+      }
+    }
+    times.sort(function(a,b){return a-b;});
+    return times;
+  }
+  var ARRIVALS = buildArrivals();
+  var TRUE_FINAL = ARRIVALS.length;
+
+  // ---------- fit ----------
+  function curve(K,r,t0,t){ return K/(1+Math.exp(-r*(t-t0))); }
+
+  function sse(K,r,t0,ts){
+    var s=0;
+    for(var i=0;i<ts.length;i++){
+      var d = curve(K,r,t0,ts[i]) - (i+1);
+      s += d*d;
+    }
+    return s;
+  }
+
+  // coarse grid, then refine twice around the best cell.
+  // K is bounded below by a domain fact: attendance cannot come from outside the
+  // list, and a free event that shows under ~55% of its list is not the normal case.
+  function kLo(ts){ return Math.max(ts.length*1.02, INVITED*0.55); }
+
+  function fit(ts){
+    if(ts.length < 12) return null;
+    var best = null;
+    function sweep(kLoV,kHiV,kN,rLo,rHi,rN,tLo,tHi,tN){
+      var dk=(kHiV-kLoV)/kN, dr=(rHi-rLo)/rN, dt=(tHi-tLo)/tN;
+      for(var i=0;i<=kN;i++)for(var j=0;j<=rN;j++)for(var k=0;k<=tN;k++){
+        var K=kLoV+i*dk, r=rLo+j*dr, t0=tLo+k*dt;
+        if(K < kLo(ts) || K > INVITED*1.1) continue;
+        var e = sse(K,r,t0,ts);
+        if(!best || e < best.e) best = {e:e,K:K,r:r,t0:t0};
+      }
+    }
+    sweep(kLo(ts), INVITED*1.1, 24, 0.005, 0.14, 16, 0, 260, 20);
+    for(var pass=0;pass<2;pass++){
+      var wK = INVITED*0.18/(pass+1), wr = 0.03/(pass+1), wt = 40/(pass+1);
+      sweep(Math.max(kLo(ts), best.K-wK), Math.min(INVITED*1.1, best.K+wK), 20,
+            Math.max(0.002,best.r-wr), best.r+wr, 20,
+            Math.max(-40,best.t0-wt), Math.min(300,best.t0+wt), 20);
+    }
+    return best;
+  }
+
+  // band: the spread of fits that also explain the scans so far
+  function band(ts){
+    var b = fit(ts);
+    if(!b) return null;
+    var rnd = mulberry32(7);
+    var cand = [];
+    for(var i=0;i<400;i++){
+      var K = b.K * (1 + (rnd()-0.5)*0.16);
+      var r = b.r * (1 + (rnd()-0.5)*0.30);
+      var t0 = b.t0 + (rnd()-0.5)*30;
+      if(K < kLo(ts) || K > INVITED*1.1) continue;
+      cand.push({K:K, e:sse(K,r,t0,ts)});
+    }
+    cand.sort(function(a,c){return a.e-c.e;});
+    var keep = cand.slice(0, Math.max(8, Math.round(cand.length*0.08)));
+    var vals = keep.map(function(o){return o.K;}).sort(function(a,c){return a-c;});
+    var lo = vals[Math.floor(vals.length*0.1)];
+    var hi = vals[Math.floor(vals.length*0.9)];
+    return {K:b.K, lo:lo, hi:hi, r:b.r, t0:b.t0, now:ts[ts.length-1]};
+  }
+
+  // ---------- kitchen rule ----------
+  // The kitchen plans from the RSVP number before doors: 520 invited at a 77% show
+  // rate is 400 plates, four batches of 100, three of them started by 18:00.
+  var BATCH = 100, PLANNED = 400, STARTED = 300, HEADROOM = 12;
+  function instruct(b){
+    if(!b) return {text:"Waiting for the first scans", note:""};
+    var next = Math.floor(STARTED/BATCH)+1;
+    if(b.hi < PLANNED - HEADROOM){
+      return {text:"Hold batch " + next + " \u00b7 " + Math.max(5, Math.round((PLANNED-HEADROOM-b.hi)/5)) + " min",
+              note:"Band " + Math.round(b.lo) + "\u2013" + Math.round(b.hi) + " fits inside the " + PLANNED + " plates the RSVP number planned."};
+    }
+    if(b.lo > PLANNED - HEADROOM){
+      return {text:"Start batch " + next + " now",
+              note:"Lower band " + Math.round(b.lo) + " has passed the " + PLANNED + " plates planned from RSVPs."};
+    }
+    return {text:"Plate half of batch " + next,
+            note:"Band " + Math.round(b.lo) + "\u2013" + Math.round(b.hi) + " straddles the " + PLANNED + " plates planned."};
+  }
+
+  // ---------- chart ----------
+  var cvs = document.getElementById("chart");
+  var ctx = cvs.getContext("2d");
+  var W = cvs.width, H = cvs.height;
+  var PAD = {l:96, r:36, t:34, b:74};
+
+  function x(t){ return PAD.l + (t/LAST) * (W-PAD.l-PAD.r); }             // t in minutes after doors
+  function y(v){ return H-PAD.b - (v/(INVITED*1.05)) * (H-PAD.t-PAD.b); }
+
+  function draw(clockMin, ts, b){
+    ctx.clearRect(0,0,W,H);
+    ctx.fillStyle = "#F7F4EE"; ctx.fillRect(0,0,W,H);
+
+    // horizontal rules
+    ctx.strokeStyle = "#DAD4C8"; ctx.lineWidth = 1;
+    var marks = [0,100,200,300,400,500];
+    ctx.font = "22px Calibri, Arial"; ctx.fillStyle = "#6B6660";
+    for(var i=0;i<marks.length;i++){
+      var yy = Math.round(y(marks[i]))+0.5;
+      ctx.beginPath(); ctx.moveTo(PAD.l, yy); ctx.lineTo(W-PAD.r, yy); ctx.stroke();
+      ctx.textAlign="right"; ctx.fillText(marks[i], PAD.l-16, yy+8);
+    }
+    // x labels: every 30 min
+    ctx.textAlign="center";
+    for(var m=0;m<=LAST;m+=30){
+      var hh = Math.floor((DOORS+m)/60), mm=(DOORS+m)%60;
+      ctx.fillText(("0"+hh).slice(-2)+":"+("0"+mm).slice(-2), x(m), H-PAD.b+34);
+    }
+    ctx.textAlign="left";
+    ctx.fillStyle="#6B6660"; ctx.font="20px Calibri, Arial";
+    ctx.fillText("cumulative arrivals", PAD.l-70, PAD.t-12);
+
+    // service line
+    ctx.strokeStyle="#16181A"; ctx.setLineDash([10,10]); ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(x(SERVICE), PAD.t); ctx.lineTo(x(SERVICE), H-PAD.b); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle="#16181A"; ctx.font="20px Calibri, Arial"; ctx.textAlign="center";
+    ctx.fillText("20:30 service", x(SERVICE), PAD.t-12);
+
+    // band: shaded region between lo and hi as flat projection after now
+    if(b){
+      ctx.fillStyle="rgba(168,64,42,0.10)";
+      ctx.fillRect(x(b.now), y(b.hi), Math.max(2,x(LAST)-x(b.now)), y(b.lo)-y(b.hi));
+      // projected curve to the right
+      ctx.strokeStyle="rgba(168,64,42,0.55)"; ctx.lineWidth=2; ctx.setLineDash([7,7]);
+      ctx.beginPath();
+      for(var t=b.now;t<=LAST;t+=2){
+        var v=curve(b.K,b.r,b.t0,t);
+        if(t===b.now) ctx.moveTo(x(t),y(v)); else ctx.lineTo(x(t),y(v));
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // actual cumulative
+    if(ts.length){
+      ctx.strokeStyle="#16181A"; ctx.lineWidth=3.4; ctx.beginPath();
+      for(var i=0;i<ts.length;i++){
+        var px=x(ts[i]), py=y(i+1);
+        if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+      var lx=x(ts[ts.length-1]), ly=y(ts.length);
+      ctx.fillStyle="#16181A"; ctx.beginPath(); ctx.arc(lx,ly,6,0,Math.PI*2); ctx.fill();
+    }
+
+    // now marker
+    ctx.strokeStyle="#16181A"; ctx.lineWidth=1; ctx.setLineDash([4,6]);
+    ctx.beginPath(); ctx.moveTo(x(clockMin), PAD.t); ctx.lineTo(x(clockMin), H-PAD.b); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // ---------- backtest ----------
+  // Same fit, run on events whose true curve is known, scored against the number a
+  // kitchen uses today: the list times the venue's historical show rate.
+  var RSVP_RATE = 0.77, BASELINE = Math.round(INVITED * RSVP_RATE);
+
+  function genEvent(seed, K, r, t0){
+    var rnd = mulberry32(seed), per = [], prev = 0;
+    for(var m=0;m<=LAST;m++){
+      var f = 1/(1+Math.exp(-r*(m-t0)));
+      var cum = K*f, e = cum - prev; prev = cum;
+      var n = Math.floor(e);
+      if(rnd() < (e-n)) n++;
+      per.push(n);
+    }
+    var ts = [];
+    for(var i=0;i<per.length;i++)for(var j=0;j<per[i];j++) ts.push(i + (j+1)/(per[i]+1) + (rnd()-0.5)*0.25);
+    ts.sort(function(a,b){return a-b;});
+    return ts;
+  }
+
+  function runBacktest(){
+    var rows = [];
+    for(var seed=1;seed<=30;seed++){
+      var rnd = mulberry32(seed*7919);
+      var K = 300 + Math.floor(rnd()*220);
+      var r = 0.05 + rnd()*0.06;
+      var t0 = 20 + rnd()*60;
+      var ts = genEvent(seed*104729, K, r, t0);
+      var truth = ts.length;
+      [0.5,0.7].forEach(function(frac){
+        var T = ts[Math.floor(ts.length*frac)];
+        var sub = ts.filter(function(t){return t<=T;});
+        var b = fit(sub);
+        if(b) rows.push({frac:frac, truth:truth, pred:b.K});
+      });
+    }
+    function med(a){ a = a.slice().sort(function(x,y){return x-y;}); return a[Math.floor(a.length/2)]; }
+    function line(frac){
+      var rs = rows.filter(function(o){return o.frac===frac;});
+      var ep = rs.map(function(o){return Math.abs(o.pred-o.truth)/o.truth;});
+      var eb = rs.map(function(o){return Math.abs(BASELINE-o.truth)/o.truth;});
+      var win = rs.filter(function(o){return Math.abs(o.pred-o.truth) < Math.abs(BASELINE-o.truth);}).length;
+      return "At " + Math.round(frac*100) + "% of arrivals (n=" + rs.length + "): median error " +
+             (100*med(ep)).toFixed(1) + "% against " + (100*med(eb)).toFixed(1) +
+             "% for the list-times-77% number; the forecast is closer in " + win + " of " + rs.length + ".";
+    }
+    return line(0.5) + "\n" + line(0.7);
+  }
+
+  document.getElementById("bt").addEventListener("click", function(){
+    var out = document.getElementById("bt-out");
+    out.textContent = "Running 60 fits...";
+    setTimeout(function(){
+      var t0 = performance.now();
+      var txt = runBacktest();
+      out.textContent = txt + " (" + Math.round(performance.now()-t0) + " ms, in this browser)";
+    }, 30);
+  });
+
+  // ---------- run loop ----------
+  var el = {
+    clock:document.getElementById("clock"),
+    scans:document.getElementById("scans"),
+    scansN:document.getElementById("scans-n"),
+    proj:document.getElementById("proj"),
+    projN:document.getElementById("proj-n"),
+    instr:document.getElementById("instr"),
+    instrN:document.getElementById("instr-n"),
+    err:document.getElementById("err"),
+    errN:document.getElementById("err-n"),
+    play:document.getElementById("play"),
+    reset:document.getElementById("reset"),
+    speed:document.getElementById("speed"),
+    progress:document.getElementById("progress")
+  };
+
+  var state = {t:0, shown:0, running:false, b:null, timer:null};
+
+  function fmtClock(mins){
+    var m = DOORS + Math.round(mins);
+    var hh = Math.floor(m/60)%24, mm = m%60;
+    return ("0"+hh).slice(-2)+":"+("0"+mm).slice(-2);
+  }
+
+  function refresh(){
+    var ts = ARRIVALS.slice(0, state.shown);
+    var clockMin = state.t;
+    var b = band(ts);
+    state.b = b;
+
+    el.clock.innerHTML = fmtClock(clockMin) + "<span>event clock</span>";
+    el.scans.textContent = state.shown;
+    el.scansN.textContent = "of " + INVITED + " invited \u00b7 " + Math.round(100*state.shown/INVITED) + "% of the list";
+
+    if(b){
+      el.proj.textContent = Math.round(b.lo) + "\u2013" + Math.round(b.hi);
+      el.projN.textContent = "80% band \u00b7 point fit " + Math.round(b.K);
+      var ins = instruct(b);
+      el.instr.textContent = ins.text;
+      el.instrN.textContent = ins.note;
+      var e = Math.round(b.K) - TRUE_FINAL;
+      el.err.textContent = (e>0?"+":"") + e + " heads";
+      el.errN.textContent = "fit " + Math.round(b.K) + " vs true final " + TRUE_FINAL;
+    } else {
+      el.proj.textContent = "\u2014";
+      el.projN.textContent = "needs at least 12 scans";
+      el.instr.textContent = "Waiting for the first scans";
+      el.instrN.textContent = "";
+      el.err.textContent = "\u2014";
+      el.errN.textContent = "projection against the true final count";
+    }
+
+    draw(clockMin, ts, b);
+    el.progress.textContent = state.shown + " scans \u00b7 true final " + TRUE_FINAL;
+  }
+
+  function step(){
+    var speed = Number(el.speed.value);   // ms per simulated minute
+    state.t += 1;
+    var n = 0;
+    while(state.shown < ARRIVALS.length && ARRIVALS[state.shown] <= state.t){ state.shown++; n++; }
+    refresh();
+    if(state.t >= LAST){ stop(); return; }
+    state.timer = setTimeout(step, speed);
+  }
+
+  function stop(){
+    state.running = false;
+    if(state.timer) clearTimeout(state.timer);
+    el.play.textContent = "Run the arrivals";
+    el.play.disabled = false;
+    el.reset.disabled = false;
+  }
+
+  el.play.addEventListener("click", function(){
+    if(state.running){ stop(); return; }
+    if(state.t >= LAST) return;
+    state.running = true;
+    el.play.textContent = "Pause";
+    el.reset.disabled = false;
+    step();
+  });
+
+  el.reset.addEventListener("click", function(){
+    stop();
+    state.t = 0; state.shown = 0;
+    refresh();
+  });
+
+  el.speed.addEventListener("change", function(){ /* read at each step */ });
+
+  // start with the clock at 18:40 and the stream up to that minute already in,
+  // so the page opens on the moment the deck talks about.
+  state.t = 40;
+  while(state.shown < ARRIVALS.length && ARRIVALS[state.shown] <= 40) state.shown++;
+  refresh();
+})();
+</script>
+</body>
+</html>
